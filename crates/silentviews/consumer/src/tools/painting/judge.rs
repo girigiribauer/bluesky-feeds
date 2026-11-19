@@ -7,14 +7,14 @@ pub fn judge(paint_p: f64, grain: impl FnOnce() -> f64) -> Option<Reason> {
     if paint_p >= 0.45 {
         return Some(Reason::Painting);
     }
-    if paint_p < 0.1 {
+    if paint_p < 0.25 {
         return None;
     }
     let g = grain();
     if any_nan(&[g]) {
         return Some(Reason::Unmeasured);
     }
-    (g >= 4.0).then_some(Reason::Painting)
+    (g >= 3.8).then_some(Reason::Painting)
 }
 
 #[cfg(test)]
@@ -29,21 +29,21 @@ mod tests {
         assert_eq!(judge(0.4499, || 0.0), None);
     }
 
-    /// 割合が0.1以上0.45未満でも、ざらつきが4.0以上なら弾くこと（CLIP が写真と見なした筆の絵 dH_214794 0.14・dG_85322 0.12 を、平らな所に乗る画布の目や絵の具の粒で拾うため。水辺の草 dG_53422 など写真4件を巻き込む）
+    /// 割合が0.25以上0.45未満でも、ざらつきが3.8以上なら弾くこと（雲の絵 feed_0110 0.37・4.00、水彩の動物 feed_0117 0.31・3.85 を、平らな所に乗る画布の目や絵の具の粒で拾うため。写真の巻き込みは検証データで5件）
     #[test]
     fn test_grain_rule() {
-        assert_eq!(judge(0.1, || 4.0), Some(Reason::Painting));
-        assert_eq!(judge(0.1, || 3.9999), None);
-        assert_eq!(judge(0.4499, || 4.0), Some(Reason::Painting));
+        assert_eq!(judge(0.25, || 3.8), Some(Reason::Painting));
+        assert_eq!(judge(0.25, || 3.7999), None);
+        assert_eq!(judge(0.4499, || 3.8), Some(Reason::Painting));
     }
 
-    /// 割合が0.1未満なら、ざらつきが大きくても通すこと（ざらつきだけでは森や木の写真と絵を分けられないため）
+    /// 割合が0.25未満なら、ざらつきが大きくても通すこと（ざらつきだけでは森や木の写真と絵を分けられないため。雪の黄葉 feed_0613 0.21・4.06、木のトンネル feed_0780 0.11・4.33 は写真）
     #[test]
     fn test_grain_alone_passes() {
-        assert_eq!(judge(0.0999, || 100.0), None);
+        assert_eq!(judge(0.2499, || 100.0), None);
     }
 
-    /// ざらつきは割合が0.1以上0.45未満のときだけ測ること（大きい画像を測り直す手間を、必要なときに限るため）
+    /// ざらつきは割合が0.25以上0.45未満のときだけ測ること（大きい画像を測り直す手間を、必要なときに限るため）
     #[test]
     fn test_grain_measured_only_when_needed() {
         let calls = Cell::new(0);
@@ -52,9 +52,9 @@ mod tests {
             5.0
         };
         judge(0.45, count);
-        judge(0.0999, count);
+        judge(0.2499, count);
         assert_eq!(calls.get(), 0);
-        judge(0.2, count);
+        judge(0.3, count);
         assert_eq!(calls.get(), 1);
     }
 
@@ -62,6 +62,6 @@ mod tests {
     #[test]
     fn test_nan_is_unmeasured() {
         assert_eq!(judge(f64::NAN, || 0.0), Some(Reason::Unmeasured));
-        assert_eq!(judge(0.2, || f64::NAN), Some(Reason::Unmeasured));
+        assert_eq!(judge(0.3, || f64::NAN), Some(Reason::Unmeasured));
     }
 }
