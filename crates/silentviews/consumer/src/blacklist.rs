@@ -12,6 +12,8 @@ pub const MANUAL: &[&str] = &[
     "did:plc:45etljjzylj5fjlenwcllmqy",
     "did:plc:shdnclooxu6a4cdl6hf27ysd",
     "did:plc:rqjdydkzh4em43kff4yvs7qz",
+    "did:plc:6nzwoobpi74lkkljujjtseky",
+    "did:plc:qygdavbwn2djvpsok34uoqgx",
 ];
 
 const SOURCE_MANUAL: &str = "manual";
