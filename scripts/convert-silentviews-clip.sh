@@ -43,9 +43,10 @@ SCENE_MANMADE = ["a photo of a city", "a photo of a building", "a photo of a str
                  "a photo of power lines", "a photo of a tent", "a photo of a village", "a painting",
                  "a digital illustration", "a fantasy artwork", "a drawing", "an AI generated image"]
 PAINT_PHOTO = ["a photo", "a photograph of a landscape", "a smartphone photo", "a photo of nature", "a photo of the sky",
-               "a photo of a city", "a satellite image", "an aerial photo", "a drone photo"]
+               "a photo of a city", "a satellite image", "an aerial photo", "a drone photo", "a photo of a forest",
+               "a photo of autumn trees", "a photo of a lake", "a photo of wild animals", "a photo of fog"]
 PAINT_ART = ["a painting", "an oil painting", "a watercolor painting", "an acrylic painting", "an impressionist painting",
-             "a drawing", "a sketch"]
+             "a drawing", "a sketch", "a landscape painting", "a classical landscape painting"]
 
 src, out = sys.argv[1], sys.argv[2]
 m = CLIPModel.from_pretrained(src).eval()

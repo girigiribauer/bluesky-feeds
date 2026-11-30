@@ -116,7 +116,7 @@ fn judge_basic(models: &Path, bgr: &Image, gray: &Image) -> Result<(), Reason> {
     check(object_detector::judge(&objects))?;
     let clip = measured(use_model(ClipScorer::load(models), |m| m.score(bgr)))?;
     check(clip_words::judge(&clip))?;
-    check(painting::judge(clip.paint_p, || painting::grain(bgr)))?;
+    check(painting::judge(clip.paint_p))?;
     let boxes = measured(use_model(TextDetector::load(models), |m| m.polygons(bgr)))?;
     let boxes = if boxes.is_empty() {
         boxes
