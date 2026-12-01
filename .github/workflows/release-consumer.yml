@@ -66,6 +66,17 @@ jobs:
           path: target
           key: ${{ runner.os }}-cargo-build-target-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
 
+      - name: tmp 環境の確認
+        run: |
+          grep PRETTY_NAME /etc/os-release
+          gcc --version | head -1
+          g++ --version | head -1
+          cmake --version | head -1
+          echo "CC=${CC-} CXX=${CXX-} CFLAGS=${CFLAGS-} CXXFLAGS=${CXXFLAGS-}"
+          g++ -dM -E -x c++ /dev/null | grep -E '__(SSE4_2|AVX|AVX2|FMA|F16C|AVX512F)__' || echo "既定で有効な拡張命令なし"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -m1 -o -w -E 'fma|avx2|avx512f' /proc/cpuinfo | sort -u
+
       - name: Cache ncnn
         id: ncnn-cache
         uses: actions/cache@v4
@@ -85,6 +96,14 @@ jobs:
 
       - name: Run clippy
         run: cargo clippy --workspace --all-features -- -D warnings
+
+      - name: tmp 落ちるテストの特定
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y -qq gdb > /dev/null
+          cargo test -p silentviews-consumer --lib --no-run 2>&1 | tail -3
+          bin=$(ls -t target/debug/deps/silentviews_consumer-* | grep -v '\.d$' | head -1)
+          gdb -batch -ex run -ex bt -ex 'info registers rip' -ex 'x/3i $pc' --args "$bin" --test-threads=1 2>&1 | tail -80
 
       - name: Run tests
         run: cargo test --workspace --all-features --verbose
