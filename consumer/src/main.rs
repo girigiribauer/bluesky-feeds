@@ -1,3 +1,5 @@
+mod slack;
+
 use bsky_core::database::connect_database;
 use sqlx::SqlitePool;
 use std::sync::Arc;
@@ -7,6 +9,15 @@ async fn connect(env_var: &str, default_url: &str) -> anyhow::Result<SqlitePool>
     let url = std::env::var(env_var).unwrap_or_else(|_| default_url.to_string());
     tracing::info!("Connecting to {}: {}", env_var, url);
     connect_database(&url).await
+}
+
+fn slack_notifier() -> anyhow::Result<Option<Arc<dyn jetstream::Notifier>>> {
+    match std::env::var("ALERT_SLACK_WEBHOOK_URL") {
+        Ok(url) if !url.trim().is_empty() => {
+            Ok(Some(Arc::new(slack::Slack::new(url.trim().to_string())?)))
+        }
+        _ => Ok(None),
+    }
 }
 
 #[tokio::main]
@@ -43,8 +54,15 @@ async fn main() -> anyhow::Result<()> {
 
     jetstream::migrate_cursor(&consumer_db).await?;
     jetstream::migrate_backoff(&consumer_db).await?;
+    jetstream::migrate_watch(&consumer_db).await?;
     jetstream::adopt_legacy_cursor(&consumer_db, &realfakebluesky_db).await?;
 
-    jetstream::start_consumer(consumer_db, jetstream::ConsumerConfig::from_env(), apps).await;
+    jetstream::start_consumer(
+        consumer_db,
+        jetstream::ConsumerConfig::from_env(),
+        apps,
+        slack_notifier()?,
+    )
+    .await;
     Ok(())
 }

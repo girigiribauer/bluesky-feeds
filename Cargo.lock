@@ -288,11 +288,14 @@ name = "bluesky-feeds-consumer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "bsky_core",
  "helloworld-consumer",
  "image",
  "jetstream",
  "realfakebluesky-consumer",
+ "reqwest",
+ "serde_json",
  "silentviews-consumer",
  "sqlx",
  "tokio",

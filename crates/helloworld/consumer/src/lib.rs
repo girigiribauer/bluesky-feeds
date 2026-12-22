@@ -26,6 +26,10 @@ impl App for HelloWorld {
         "helloworld"
     }
 
+    fn label(&self) -> &'static str {
+        "Helloworld"
+    }
+
     async fn migrate(&self) -> anyhow::Result<()> {
         migrate(&self.pool).await?;
         Ok(())

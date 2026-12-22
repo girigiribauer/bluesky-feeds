@@ -113,6 +113,10 @@ impl App for RealFakeBluesky {
         "realfakebluesky"
     }
 
+    fn label(&self) -> &'static str {
+        "Real / Fake Bluesky"
+    }
+
     async fn migrate(&self) -> anyhow::Result<()> {
         migrate(&self.pool).await
     }

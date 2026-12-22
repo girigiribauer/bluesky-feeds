@@ -4,6 +4,10 @@ use crate::{PostDelete, PostEvent};
 pub trait App: Send + Sync + 'static {
     fn name(&self) -> &'static str;
 
+    fn label(&self) -> &'static str {
+        self.name()
+    }
+
     fn workers(&self) -> usize {
         1
     }

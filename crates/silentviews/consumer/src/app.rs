@@ -165,6 +165,10 @@ impl App for SilentViews {
         "silentviews"
     }
 
+    fn label(&self) -> &'static str {
+        "Silent Views"
+    }
+
     async fn migrate(&self) -> anyhow::Result<()> {
         crate::migrate(&self.pool).await?;
         let now_us = std::time::SystemTime::now()

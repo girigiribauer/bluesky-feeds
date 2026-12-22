@@ -13,12 +13,15 @@ path = "src/bin/check_image.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = "0.1"
 bsky_core = { workspace = true }
 helloworld-consumer = { path = "../crates/helloworld/consumer" }
 image = { workspace = true }
 jetstream = { path = "../crates/jetstream" }
 silentviews-consumer = { path = "../crates/silentviews/consumer" }
 realfakebluesky-consumer = { path = "../crates/realfakebluesky/consumer" }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

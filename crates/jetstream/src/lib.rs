@@ -3,6 +3,7 @@ mod backoff;
 mod cursor;
 mod dispatch;
 pub mod event;
+mod watch;
 pub mod ws;
 
 #[cfg(test)]
@@ -12,6 +13,7 @@ pub use app::App;
 pub use backoff::migrate_backoff;
 pub use cursor::{adopt_legacy_cursor, migrate_cursor};
 pub use event::{Event, Operation, PostDelete, PostEvent, PostRecord, SkipStats, POST_COLLECTION};
+pub use watch::{migrate_watch, Notifier};
 pub use ws::{SessionEnd, SessionOutcome, SkipCounters};
 
 use backoff::{load_wait, save_wait, Backoff};
@@ -19,6 +21,7 @@ use dispatch::{Dispatcher, Progress};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+use watch::{ConnectionStatus, Watch, WatchRule};
 
 pub const DEFAULT_ENDPOINT: &str = "wss://jetstream1.us-east.bsky.network/subscribe";
 const ETA_MIN_LAG_SECS: f64 = 60.0;
@@ -36,6 +39,9 @@ pub struct ConsumerConfig {
     pub backoff_min: Duration,
     pub backoff_max: Duration,
     pub backoff_stable_step: Duration,
+    pub watch_interval: Duration,
+    pub stall_after: Duration,
+    pub stall_remind_every: Duration,
 }
 
 impl Default for ConsumerConfig {
@@ -52,6 +58,9 @@ impl Default for ConsumerConfig {
             backoff_min: Duration::from_secs(5),
             backoff_max: Duration::from_secs(300),
             backoff_stable_step: Duration::from_secs(300),
+            watch_interval: Duration::from_secs(60),
+            stall_after: Duration::from_secs(30 * 60),
+            stall_remind_every: Duration::from_secs(24 * 3600),
         }
     }
 }
@@ -179,6 +188,7 @@ pub async fn start_consumer(
     cursor_pool: sqlx::SqlitePool,
     config: ConsumerConfig,
     apps: Vec<Arc<dyn App>>,
+    notifier: Option<Arc<dyn Notifier>>,
 ) {
     let initial_cursor_us: Option<i64> =
         sqlx::query_scalar("SELECT cursor_us FROM jetstream_cursor WHERE id = 1")
@@ -191,6 +201,8 @@ pub async fn start_consumer(
     );
 
     let progress = Arc::new(Progress::new(initial_cursor_us.unwrap_or(0)));
+    let feeds: Vec<&str> = apps.iter().map(|app| app.label()).collect();
+    let feeds = feeds.join("、");
     let dispatcher = Dispatcher::start(apps, config.app_queue_capacity, progress.clone());
 
     {
@@ -203,6 +215,27 @@ pub async fn start_consumer(
                 save_cursor(&pool_for_save, &progress_for_save).await;
             }
         });
+    }
+
+    let status = ConnectionStatus::new();
+    match notifier {
+        Some(notifier) => {
+            let watch = Watch {
+                pool: cursor_pool.clone(),
+                progress: progress.clone(),
+                status: status.clone(),
+                notifier,
+                rule: WatchRule {
+                    stall_after: config.stall_after,
+                    remind_every: config.stall_remind_every,
+                },
+                interval: config.watch_interval,
+                feeds,
+            };
+            tokio::spawn(watch.run());
+            tracing::info!("Stall notification is on");
+        }
+        None => tracing::warn!("Stall notification is off"),
     }
 
     let counters = Arc::new(SkipCounters::default());
@@ -240,6 +273,9 @@ pub async fn start_consumer(
         let mut stable = Duration::ZERO;
         while let Some(event) = rx.recv().await {
             let time_us = event.time_us();
+            if first_event_at.is_none() {
+                status.receiving();
+            }
             stable = first_event_at.get_or_insert_with(Instant::now).elapsed();
             let wait = backoff.wait_after(stable);
             if wait != saved_wait {
@@ -260,6 +296,7 @@ pub async fn start_consumer(
         let outcome = session.await;
         save_cursor(&cursor_pool, &progress).await;
 
+        status.disconnected(outcome.as_ref().ok().map(|outcome| &outcome.end));
         let refused = matches!(
             &outcome,
             Ok(SessionOutcome {
@@ -334,6 +371,7 @@ mod tests {
         .await
         .unwrap();
         migrate_backoff(&pool).await.unwrap();
+        migrate_watch(&pool).await.unwrap();
         if let Some(cursor) = initial_us {
             sqlx::query("INSERT INTO jetstream_cursor (id, cursor_us) VALUES (1, ?)")
                 .bind(cursor)
@@ -373,6 +411,15 @@ mod tests {
         assert_eq!(config.backoff_max, Duration::from_secs(300));
         assert_eq!(config.backoff_stable_step, Duration::from_secs(300));
         assert_eq!(config.idle_timeout, Duration::from_secs(30));
+    }
+
+    /// 30分進まなければ知らせ、止まったままなら1日ごとに知らせ直す設定になっていること
+    #[test]
+    fn test_default_stall_notification_settings() {
+        let config = ConsumerConfig::default();
+
+        assert_eq!(config.stall_after, Duration::from_secs(1800));
+        assert_eq!(config.stall_remind_every, Duration::from_secs(86400));
     }
 
     /// 再接続時は、カーソルを巻き戻してから繋ぐこと
@@ -535,6 +582,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
 
         let mut stored = None;
@@ -568,6 +616,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
 
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -595,7 +644,7 @@ mod tests {
         let config = test_config("ws://127.0.0.1:1/subscribe".to_string());
 
         let (apps, _received) = recording_app(None);
-        let consumer = tokio::spawn(start_consumer(pool.clone(), config, apps));
+        let consumer = tokio::spawn(start_consumer(pool.clone(), config, apps, None));
         tokio::time::sleep(Duration::from_millis(200)).await;
         consumer.abort();
 
@@ -613,6 +662,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         consumer.abort();
@@ -644,6 +694,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
 
         for _ in 0..100 {
@@ -688,6 +739,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
 
         for _ in 0..100 {
@@ -722,6 +774,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         consumer.abort();
@@ -742,7 +795,7 @@ mod tests {
         let pool = cursor_pool(None).await;
 
         let (apps, _received) = recording_app(None);
-        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps));
+        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps, None));
         tokio::time::sleep(Duration::from_millis(1500)).await;
         consumer.abort();
 
@@ -761,6 +814,7 @@ mod tests {
             pool.clone(),
             test_config(server.url()),
             apps,
+            None,
         ));
         tokio::time::sleep(Duration::from_millis(600)).await;
         consumer.abort();
@@ -777,7 +831,7 @@ mod tests {
         save_wait(&pool, Duration::from_millis(500)).await;
 
         let (apps, _received) = recording_app(None);
-        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps));
+        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps, None));
         tokio::time::sleep(Duration::from_millis(250)).await;
         let before = server.requested_uris().len();
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -800,6 +854,7 @@ mod tests {
                 pool.clone(),
                 test_config(server.url()),
                 apps,
+                None,
             ));
             tokio::time::sleep(Duration::from_millis(150)).await;
             consumer.abort();
@@ -826,10 +881,81 @@ mod tests {
         };
 
         let (apps, _received) = recording_app(None);
-        let consumer = tokio::spawn(start_consumer(pool.clone(), config, apps));
+        let consumer = tokio::spawn(start_consumer(pool.clone(), config, apps, None));
         tokio::time::sleep(Duration::from_millis(800)).await;
         consumer.abort();
 
         assert_eq!(load_wait(&pool).await, Some(Duration::from_millis(10)));
+    }
+
+    #[derive(Default)]
+    struct RecordingNotifier(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl Notifier for RecordingNotifier {
+        async fn notify(&self, text: &str) -> anyhow::Result<()> {
+            self.0.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+    }
+
+    async fn notices_from(
+        endpoint: String,
+        gate: Option<Arc<tokio::sync::Semaphore>>,
+        open_gate_after: Duration,
+    ) -> Vec<String> {
+        let notifier = Arc::new(RecordingNotifier::default());
+        let config = ConsumerConfig {
+            watch_interval: Duration::from_millis(20),
+            stall_after: Duration::from_millis(200),
+            ..test_config(endpoint)
+        };
+        let (apps, _received) = recording_app(gate.clone());
+        let consumer = tokio::spawn(start_consumer(
+            cursor_pool(None).await,
+            config,
+            apps,
+            Some(notifier.clone()),
+        ));
+        tokio::time::sleep(open_gate_after).await;
+        if let Some(gate) = gate {
+            gate.add_permits(100);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        consumer.abort();
+        let notices = notifier.0.lock().unwrap().clone();
+        notices
+    }
+
+    /// 接続を断られて進まないときに、その状況と影響する feed を知らせること
+    #[tokio::test]
+    async fn test_start_consumer_notifies_when_refused_and_stalled() {
+        let server = RefusingServer::start(429).await;
+
+        let notices = notices_from(server.url(), None, Duration::from_millis(400)).await;
+
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].contains("接続を断られた（429）"), "{notices:?}");
+        assert!(notices[0].contains("影響：recording"), "{notices:?}");
+    }
+
+    /// 投稿は届いているのに本処理が詰まったときも知らせ、直ったら再開を知らせること
+    #[tokio::test]
+    async fn test_start_consumer_notifies_stuck_processing_and_recovery() {
+        let server = LocalJetstream::start(vec![
+            Script::Text(post_json("stuck", 1_700_000_000_000_000)),
+            Script::Sleep(Duration::from_secs(5)),
+        ])
+        .await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+
+        let notices = notices_from(server.url(), Some(gate), Duration::from_millis(280)).await;
+
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(
+            notices[0].contains("投稿は届いているが、処理が進んでいない"),
+            "{notices:?}"
+        );
+        assert!(notices[1].contains("再開しました"), "{notices:?}");
     }
 }
