@@ -4,6 +4,7 @@ pub mod health;
 pub mod helloworld;
 pub mod oneyearago;
 pub mod realfakebluesky;
+pub mod selfreference_ja;
 pub mod silentviews;
 pub mod todoapp;
 
@@ -13,5 +14,6 @@ pub use health::*;
 pub use helloworld::*;
 pub use oneyearago::*;
 pub use realfakebluesky::*;
+pub use selfreference_ja::*;
 pub use silentviews::*;
 pub use todoapp::*;

@@ -270,6 +270,7 @@ dependencies = [
  "oneyearago",
  "realfakebluesky-server",
  "reqwest",
+ "selfreference-ja-server",
  "serde",
  "serde_json",
  "silentviews-server",
@@ -295,6 +296,7 @@ dependencies = [
  "jetstream",
  "realfakebluesky-consumer",
  "reqwest",
+ "selfreference-ja-consumer",
  "serde_json",
  "silentviews-consumer",
  "sqlx",
@@ -2232,6 +2234,29 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "selfreference-ja-consumer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "jetstream",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "selfreference-ja-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "selfreference-ja-consumer",
+ "sqlx",
+ "tokio",
+]
 
 [[package]]
 name = "serde"

@@ -1,0 +1,15 @@
+[package]
+name = "selfreference-ja-consumer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+jetstream = { path = "../../jetstream" }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+anyhow = { workspace = true }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+serde_json = { workspace = true }

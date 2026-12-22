@@ -11,6 +11,8 @@ members = [
     "crates/realfakebluesky/server",
     "crates/silentviews/consumer",
     "crates/silentviews/server",
+    "crates/selfreference-ja/consumer",
+    "crates/selfreference-ja/server",
     "crates/vision",
 ]
 resolver = "2"
@@ -65,6 +67,7 @@ todoapp = { path = "crates/todoapp" }
 oneyearago = { path = "crates/oneyearago" }
 realfakebluesky-server = { path = "crates/realfakebluesky/server" }
 silentviews-server = { path = "crates/silentviews/server" }
+selfreference-ja-server = { path = "crates/selfreference-ja/server" }
 atrium-api = { workspace = true }
 tokio-util = { workspace = true }
 futures-util = { workspace = true }

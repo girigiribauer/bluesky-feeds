@@ -29,6 +29,7 @@ pub struct AppState {
     pub realfakebluesky_db: SqlitePool,
     pub oneyearago_db: SqlitePool,
     pub silentviews_db: SqlitePool,
+    pub selfreference_ja_db: SqlitePool,
     pub umami: Option<crate::analytics::UmamiClient>,
 }
 

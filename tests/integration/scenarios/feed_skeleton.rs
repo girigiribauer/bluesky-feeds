@@ -184,3 +184,26 @@ async fn test_get_feed_skeleton_silentviews_success() {
     assert_eq!(status, StatusCode::OK);
     assert!(body["feed"].is_array());
 }
+
+/// 自己言及おじさんフィードが、保存した投稿を返すこと
+#[tokio::test]
+async fn test_get_feed_skeleton_selfreference_ja_success() {
+    let client = TestClient::new().await;
+    let auth = TestAuth::new("did:plc:selfreference");
+    sqlx::query(
+        "INSERT INTO selfreference_ja_posts (uri, cid, indexed_at) VALUES ('at://a/1', 'cid', 100)",
+    )
+    .execute(&client.state.selfreference_ja_db)
+    .await
+    .unwrap();
+
+    let (status, body) = client
+        .get_feed_skeleton(
+            "at://did:example:123/app.bsky.feed.generator/selfreference-ja",
+            Some(&auth.header_value()),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["feed"][0]["post"], "at://a/1");
+}

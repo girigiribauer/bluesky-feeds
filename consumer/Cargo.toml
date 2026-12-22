@@ -18,6 +18,7 @@ bsky_core = { workspace = true }
 helloworld-consumer = { path = "../crates/helloworld/consumer" }
 image = { workspace = true }
 jetstream = { path = "../crates/jetstream" }
+selfreference-ja-consumer = { path = "../crates/selfreference-ja/consumer" }
 silentviews-consumer = { path = "../crates/silentviews/consumer" }
 realfakebluesky-consumer = { path = "../crates/realfakebluesky/consumer" }
 reqwest = { workspace = true }

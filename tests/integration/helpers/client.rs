@@ -150,6 +150,11 @@ async fn create_test_state(bluesky_api_base: &str, umami_url: &str) -> SharedSta
             cid TEXT NOT NULL,
             indexed_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS selfreference_ja_posts (
+            uri TEXT PRIMARY KEY,
+            cid TEXT NOT NULL,
+            indexed_at INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS cache (
             key        TEXT    PRIMARY KEY,
             value      TEXT    NOT NULL,
@@ -174,7 +179,8 @@ async fn create_test_state(bluesky_api_base: &str, umami_url: &str) -> SharedSta
         helloworld_db: db.clone(),
         realfakebluesky_db: db.clone(),
         oneyearago_db: db.clone(),
-        silentviews_db: db,
+        silentviews_db: db.clone(),
+        selfreference_ja_db: db,
         umami: Some(bluesky_feeds::analytics::UmamiClient::new(
             umami_url.to_string(),
             "dummy_website_id".to_string(),

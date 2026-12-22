@@ -55,6 +55,15 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Connecting to silentviews database: {}", silentviews_db_url);
     let silentviews_db = bsky_core::database::connect_database(&silentviews_db_url).await?;
 
+    let selfreference_ja_db_url = std::env::var("SELFREFERENCE_JA_DB_URL")
+        .unwrap_or_else(|_| "sqlite:data/selfreference-ja.db".to_string());
+    tracing::info!(
+        "Connecting to selfreference-ja database: {}",
+        selfreference_ja_db_url
+    );
+    let selfreference_ja_db =
+        bsky_core::database::connect_database(&selfreference_ja_db_url).await?;
+
     let http_client = reqwest::Client::builder()
         .user_agent("BlueskyFeedGenerator/1.0 (girigiribauer.com)")
         .build()
@@ -101,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
         realfakebluesky_db,
         oneyearago_db,
         silentviews_db,
+        selfreference_ja_db,
         umami,
     };
 

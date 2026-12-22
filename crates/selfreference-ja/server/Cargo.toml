@@ -1,0 +1,12 @@
+[package]
+name = "selfreference-ja-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+sqlx = { workspace = true }
+
+[dev-dependencies]
+selfreference-ja-consumer = { path = "../consumer" }
+tokio = { workspace = true }

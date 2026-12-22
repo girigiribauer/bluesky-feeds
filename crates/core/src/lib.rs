@@ -22,6 +22,7 @@ pub enum FeedService {
     Fakebluesky,
     Realbluesky,
     SilentViews,
+    SelfReferenceJa,
 }
 
 impl FeedService {
@@ -34,6 +35,7 @@ impl FeedService {
             "fakebluesky" => Some(Self::Fakebluesky),
             "realbluesky" => Some(Self::Realbluesky),
             "silentviews" => Some(Self::SilentViews),
+            "selfreference-ja" => Some(Self::SelfReferenceJa),
             _ => None,
         }
     }
@@ -46,6 +48,7 @@ impl FeedService {
             Self::Fakebluesky => "fakebluesky",
             Self::Realbluesky => "realbluesky",
             Self::SilentViews => "silentviews",
+            Self::SelfReferenceJa => "selfreference-ja",
         }
     }
 }

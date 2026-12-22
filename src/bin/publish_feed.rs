@@ -108,6 +108,12 @@ const AVAILABLE_FEED_SERVICES: &[FeedServiceConfig] = &[
         description: "誰も喋ってない、綺麗な写真だけが流れていく、静かなフィードです\n人、文字、イラスト、近すぎるものなど、複数の軽量なフィルターで弾いた結果、なぜか綺麗な景色ばかりが残る不思議な空間になりました\n\nBeautiful photos drift by. No one says a word.\nSimple filters weed out people, text, illustrations, close-ups... and somehow, only beautiful scenery remains.\n\n#silentviews #silentview",
         avatar: Some("assets/bluesky-feed-silentviews.png"),
     },
+    FeedServiceConfig {
+        service: "selfreference-ja",
+        display_name: "自己言及おじさん",
+        description: "名乗ったとおりのことを、そのまま言う人たちのフィードです\n\n例：早く寝ろおじさん「早く寝ろ」",
+        avatar: None,
+    },
 ];
 
 #[tokio::main]

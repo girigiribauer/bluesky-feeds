@@ -33,6 +33,8 @@ async fn main() -> anyhow::Result<()> {
     let realfakebluesky_db =
         connect("REALFAKEBLUESKY_DB_URL", "sqlite:data/fakebluesky.db").await?;
     let silentviews_db = connect("SILENTVIEWS_DB_URL", "sqlite:data/silentviews.db").await?;
+    let selfreference_ja_db =
+        connect("SELFREFERENCE_JA_DB_URL", "sqlite:data/selfreference-ja.db").await?;
     let consumer_db = connect("CONSUMER_DB_URL", "sqlite:data/consumer.db").await?;
     let silentviews_models = std::env::var("SILENTVIEWS_MODELS_DIR")
         .unwrap_or_else(|_| "crates/silentviews/consumer/models".to_string());
@@ -47,6 +49,9 @@ async fn main() -> anyhow::Result<()> {
             std::path::Path::new(&silentviews_models),
             std::env::var("SILENTVIEWS_CDN_BASE").ok(),
         )?),
+        Arc::new(selfreference_ja_consumer::SelfReferenceJa::new(
+            selfreference_ja_db,
+        )),
     ];
     for app in &apps {
         app.migrate().await?;
