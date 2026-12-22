@@ -111,7 +111,7 @@ const AVAILABLE_FEED_SERVICES: &[FeedServiceConfig] = &[
     FeedServiceConfig {
         service: "selfreference-ja",
         display_name: "自己言及おじさん",
-        description: "名乗ったとおりのことを、そのまま言う人たちのフィードです\n\n例：早く寝ろおじさん「早く寝ろ」",
+        description: "名乗ったとおりのことを、そのまま言う人たちのフィードです\n\n例：早く寝ろおじさん「早く寝ろ」\n\n載る条件\n・投稿の先頭で「〇〇おじさん」か「〇〇おばさん」と名乗る\n・すぐ後に、同じ〇〇をもう一度言う\n・〇〇は3文字以上\n・その後に続く文は40文字まで",
         avatar: Some("assets/selfreference-ja.png"),
     },
 ];

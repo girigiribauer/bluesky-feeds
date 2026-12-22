@@ -17,20 +17,18 @@ fn starts_with_separator(text: &str) -> bool {
 }
 
 fn repeats_phrase(before: &str, after: &str, name: &str) -> bool {
-    let before = words_only(before);
+    let phrase = words_only(before);
     let after = words_only(after);
 
-    let longest = (MIN_PHRASE_CHARS..=before.len().min(after.len()))
-        .rev()
-        .find(|&len| before[before.len() - len..] == after[..len]);
+    if phrase.len() < MIN_PHRASE_CHARS || !after.starts_with(&phrase) {
+        return false;
+    }
 
-    longest.is_some_and(|len| {
-        let phrase: String = after[..len].iter().collect();
-        let trailing: String = after[len..].iter().collect();
-        !phrase.replace(name, "").is_empty()
-            && !NAMES.iter().any(|name| trailing.starts_with(name))
-            && after.len() - len <= MAX_TRAILING_CHARS
-    })
+    let trailing: String = after[phrase.len()..].iter().collect();
+    let phrase: String = phrase.iter().collect();
+    !phrase.replace(name, "").is_empty()
+        && !NAMES.iter().any(|name| trailing.starts_with(name))
+        && trailing.chars().count() <= MAX_TRAILING_CHARS
 }
 
 fn words_only(text: &str) -> Vec<char> {
@@ -48,14 +46,14 @@ mod tests {
     #[test]
     fn test_accepts_repeated_phrase() {
         assert!(is_self_reference(
-            "要は使いどころだよおじさん「要は使いどころだよ」"
+            "傘は玄関に置けよおじさん「傘は玄関に置けよ」"
         ));
     }
 
     /// おばさんでも同じように拾うこと
     #[test]
     fn test_accepts_obasan() {
-        assert!(is_self_reference("定期買えおばさん「定期買え」"));
+        assert!(is_self_reference("窓を拭けおばさん「窓を拭け」"));
     }
 
     /// 前後の言葉が違う投稿は拾わないこと
@@ -67,25 +65,27 @@ mod tests {
     /// 区切りは、カッコでなく空白や改行や感嘆符でもよいこと
     #[test]
     fn test_accepts_any_separator() {
-        assert!(is_self_reference("寿司を食えおじさん 寿司を食え"));
-        assert!(is_self_reference("初夜はいいぞおじさん\n初夜はいいぞ"));
-        assert!(is_self_reference("寿司を食えおじさん！寿司を食え"));
+        assert!(is_self_reference("靴下を畳めおじさん 靴下を畳め"));
+        assert!(is_self_reference(
+            "消しゴムは丸いぞおじさん\n消しゴムは丸いぞ"
+        ));
+        assert!(is_self_reference("靴下を畳めおじさん！靴下を畳め"));
     }
 
     /// 2回目の言葉のすぐ後にまた名乗っている投稿は拾わないこと
     #[test]
     fn test_rejects_naming_again() {
         assert!(!is_self_reference(
-            "吸血鬼みんな映画を観ろおばさん！吸血鬼みんな映画を観ろおばさんだよ！"
+            "みんな靴下を畳めおばさん！みんな靴下を畳めおばさんだよ！"
         ));
-        assert!(!is_self_reference("メアリーおばさん…メアリーおばさん…"));
+        assert!(!is_self_reference("となりのおばさん…となりのおばさん…"));
     }
 
     /// おじさんの直後に区切りがない普通の文章は拾わないこと
     #[test]
     fn test_rejects_plain_sentence_without_separator() {
         assert!(!is_self_reference(
-            "ウィルなのかおじさんなのかどちらの名前が表示されるのか分からない"
+            "となりのおじさんととなりの犬が並んで歩いていた"
         ));
     }
 
@@ -93,23 +93,31 @@ mod tests {
     #[test]
     fn test_ignores_symbols_and_case() {
         assert!(is_self_reference(
-            "『RIDEBACK』はいいぞおじさん「Rideback はいいぞ！！」"
+            "『ABC』は三文字だぞおじさん「Abc は三文字だぞ！！」"
         ));
     }
 
-    /// 繰り返す言葉より前に別の文章があっても拾うこと
+    /// 繰り返す言葉より前に別の文章がある投稿は拾わないこと
     #[test]
-    fn test_accepts_leading_text() {
-        assert!(is_self_reference(
-            "準備はできています\n雪ミクはいいぞおばさん「雪ミクはいいぞ」"
+    fn test_rejects_leading_text() {
+        assert!(!is_self_reference(
+            "今日は晴れています\n窓を拭けおばさん「窓を拭け」"
+        ));
+    }
+
+    /// 名乗りの終わりとセリフの始まりだけが同じ投稿は拾わないこと
+    #[test]
+    fn test_rejects_partial_overlap() {
+        assert!(!is_self_reference(
+            "駅へ向かうおばさん\n「向かうのは来週なんだけどね」"
         ));
     }
 
     /// 繰り返す言葉は3文字から拾い、2文字では拾わないこと
     #[test]
     fn test_phrase_needs_three_chars() {
-        assert!(is_self_reference("食べろおじさん「食べろ」"));
-        assert!(!is_self_reference("食えおじさん「食え」"));
+        assert!(is_self_reference("畳めよおじさん「畳めよ」"));
+        assert!(!is_self_reference("畳めおじさん「畳め」"));
     }
 
     /// おじさんと呼び続けているだけの投稿は拾わないこと
@@ -121,7 +129,7 @@ mod tests {
     /// 後ろに続く文章は40文字まで拾い、41文字からは拾わないこと
     #[test]
     fn test_trailing_text_is_limited_to_40_chars() {
-        let post = |n: usize| format!("寿司を食えおじさん「寿司を食え」\n{}", "あ".repeat(n));
+        let post = |n: usize| format!("靴下を畳めおじさん「靴下を畳め」\n{}", "あ".repeat(n));
 
         assert!(is_self_reference(&post(40)));
         assert!(!is_self_reference(&post(41)));
@@ -130,7 +138,7 @@ mod tests {
     /// 後ろの文字数に、記号や空白は数えないこと
     #[test]
     fn test_trailing_symbols_are_not_counted() {
-        let post = format!("寿司を食えおじさん「寿司を食え{}」", "！".repeat(100));
+        let post = format!("靴下を畳めおじさん「靴下を畳め{}」", "！".repeat(100));
 
         assert!(is_self_reference(&post));
     }

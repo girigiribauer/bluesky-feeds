@@ -119,7 +119,7 @@ mod tests {
     async fn test_sieve_passes_only_self_reference() {
         let app = migrated_app().await;
 
-        assert!(app.sieve(&post_event("create", "寿司を食えおじさん「寿司を食え」")));
+        assert!(app.sieve(&post_event("create", "靴下を畳めおじさん「靴下を畳め」")));
         assert!(!app.sieve(&post_event("create", "近所のおじさん 今日も元気だった")));
     }
 
@@ -128,7 +128,7 @@ mod tests {
     async fn test_process_stores_post() {
         let app = migrated_app().await;
 
-        app.process(&post_event("create", "寿司を食えおじさん「寿司を食え」"))
+        app.process(&post_event("create", "靴下を畳めおじさん「靴下を畳め」"))
             .await;
 
         let row = sqlx::query("SELECT uri, cid, indexed_at FROM selfreference_ja_posts")
@@ -148,9 +148,9 @@ mod tests {
     async fn test_process_keeps_single_row_for_updated_post() {
         let app = migrated_app().await;
 
-        app.process(&post_event("create", "寿司を食えおじさん「寿司を食え」"))
+        app.process(&post_event("create", "靴下を畳めおじさん「靴下を畳め」"))
             .await;
-        app.process(&post_event("update", "寿司を食えおじさん「寿司を食え！」"))
+        app.process(&post_event("update", "靴下を畳めおじさん「靴下を畳め！」"))
             .await;
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM selfreference_ja_posts")
