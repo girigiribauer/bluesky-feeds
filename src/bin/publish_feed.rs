@@ -112,7 +112,7 @@ const AVAILABLE_FEED_SERVICES: &[FeedServiceConfig] = &[
         service: "selfreference-ja",
         display_name: "自己言及おじさん",
         description: "名乗ったとおりのことを、そのまま言う人たちのフィードです\n\n例：早く寝ろおじさん「早く寝ろ」",
-        avatar: None,
+        avatar: Some("assets/selfreference-ja.png"),
     },
 ];
 
