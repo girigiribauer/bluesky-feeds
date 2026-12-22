@@ -35,7 +35,12 @@ async fn main() -> ExitCode {
     println!("切断理由: {:?}", outcome.end);
     println!("読み飛ばし: {skips:?}");
 
-    if matches!(outcome.end, SessionEnd::ConnectFailed(_)) {
+    if matches!(
+        outcome.end,
+        SessionEnd::ConnectFailed(_)
+            | SessionEnd::ConnectTimeout { .. }
+            | SessionEnd::Refused { .. }
+    ) {
         println!("結果: 接続できませんでした");
         return ExitCode::FAILURE;
     }

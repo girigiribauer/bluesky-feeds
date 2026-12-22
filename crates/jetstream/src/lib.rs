@@ -1,4 +1,5 @@
 mod app;
+mod backoff;
 mod cursor;
 mod dispatch;
 pub mod event;
@@ -8,19 +9,18 @@ pub mod ws;
 mod local_jetstream;
 
 pub use app::App;
+pub use backoff::migrate_backoff;
 pub use cursor::{adopt_legacy_cursor, migrate_cursor};
 pub use event::{Event, Operation, PostDelete, PostEvent, PostRecord, SkipStats, POST_COLLECTION};
 pub use ws::{SessionEnd, SessionOutcome, SkipCounters};
 
+use backoff::{load_wait, save_wait, Backoff};
 use dispatch::{Dispatcher, Progress};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 pub const DEFAULT_ENDPOINT: &str = "wss://jetstream1.us-east.bsky.network/subscribe";
-const BACKOFF_MAX: Duration = Duration::from_secs(300);
-const SESSION_MIN_SUCCESS_EVENTS: u64 = 100;
-const SESSION_MIN_SUCCESS_SECS: u64 = 10;
 const ETA_MIN_LAG_SECS: f64 = 60.0;
 
 #[derive(Debug, Clone)]
@@ -34,6 +34,8 @@ pub struct ConsumerConfig {
     pub cursor_save_interval: Duration,
     pub metrics_interval: Duration,
     pub backoff_min: Duration,
+    pub backoff_max: Duration,
+    pub backoff_stable_step: Duration,
 }
 
 impl Default for ConsumerConfig {
@@ -48,6 +50,8 @@ impl Default for ConsumerConfig {
             cursor_save_interval: Duration::from_secs(5),
             metrics_interval: Duration::from_secs(60),
             backoff_min: Duration::from_secs(5),
+            backoff_max: Duration::from_secs(300),
+            backoff_stable_step: Duration::from_secs(300),
         }
     }
 }
@@ -60,19 +64,6 @@ impl ConsumerConfig {
             ..ConsumerConfig::default()
         }
     }
-}
-
-fn next_backoff(current: Duration, was_successful: bool, min: Duration) -> Duration {
-    if was_successful {
-        min
-    } else {
-        (current * 2).min(BACKOFF_MAX)
-    }
-}
-
-fn was_session_successful(processed: u64, session_secs: u64) -> bool {
-    processed >= SESSION_MIN_SUCCESS_EVENTS
-        || (processed > 0 && session_secs >= SESSION_MIN_SUCCESS_SECS)
 }
 
 fn reconnect_cursor_us(latest_us: i64, replay_buffer_us: i64) -> Option<i64> {
@@ -216,9 +207,21 @@ pub async fn start_consumer(
 
     let counters = Arc::new(SkipCounters::default());
     let mut metrics = Metrics::new(config.metrics_interval);
-    let mut backoff = config.backoff_min;
+    let mut backoff = Backoff::new(
+        config.backoff_min,
+        config.backoff_max,
+        config.backoff_stable_step,
+    );
+    if let Some(stored) = load_wait(&cursor_pool).await {
+        let wait = backoff.resume(stored);
+        tracing::info!("Waiting {:?} before the first Jetstream connection", wait);
+        tokio::time::sleep(wait).await;
+    }
 
     loop {
+        let mut saved_wait = backoff.wait_after(Duration::ZERO);
+        save_wait(&cursor_pool, saved_wait).await;
+
         let cursor_us = reconnect_cursor_us(progress.dispatched_us(), config.replay_buffer_us);
         let url = ws::build_subscribe_url(&config.endpoint, &config.wanted_collections, cursor_us);
         tracing::info!("Starting Jetstream connection with cursor: {:?}", cursor_us);
@@ -233,8 +236,16 @@ pub async fn start_consumer(
 
         let session_start = Instant::now();
         let mut processed = 0u64;
+        let mut first_event_at: Option<Instant> = None;
+        let mut stable = Duration::ZERO;
         while let Some(event) = rx.recv().await {
             let time_us = event.time_us();
+            stable = first_event_at.get_or_insert_with(Instant::now).elapsed();
+            let wait = backoff.wait_after(stable);
+            if wait != saved_wait {
+                save_wait(&cursor_pool, wait).await;
+                saved_wait = wait;
+            }
             dispatcher.dispatch(event).await;
             processed += 1;
             metrics.record(time_us);
@@ -246,31 +257,41 @@ pub async fn start_consumer(
             );
         }
 
-        let outcome = match session.await {
-            Ok(outcome) => outcome,
-            Err(e) => {
-                tracing::error!("Jetstream reader task failed: {}", e);
-                tokio::time::sleep(backoff).await;
-                continue;
-            }
-        };
+        let outcome = session.await;
         save_cursor(&cursor_pool, &progress).await;
 
-        let session_secs = session_start.elapsed().as_secs();
-        let successful = was_session_successful(processed, session_secs);
-        backoff = next_backoff(backoff, successful, config.backoff_min);
-
-        tracing::warn!(
-            "Jetstream disconnected: {:?}. processed={}, duration={}s, successful={}, blocked={}ms, skips={:?}. Reconnecting in {} seconds...",
-            outcome.end,
-            processed,
-            session_secs,
-            successful,
-            outcome.send_blocked_ms,
-            outcome.skips,
-            backoff.as_secs()
+        let refused = matches!(
+            &outcome,
+            Ok(SessionOutcome {
+                end: SessionEnd::Refused { .. },
+                ..
+            })
         );
-        tokio::time::sleep(backoff).await;
+        let wait = if refused {
+            backoff.refused()
+        } else {
+            backoff.disconnected(stable)
+        };
+        save_wait(&cursor_pool, wait).await;
+
+        match outcome {
+            Ok(outcome) => tracing::warn!(
+                "Jetstream disconnected: {:?}. processed={}, duration={}s, stable={}s, blocked={}ms, skips={:?}. Reconnecting in {} seconds...",
+                outcome.end,
+                processed,
+                session_start.elapsed().as_secs(),
+                stable.as_secs(),
+                outcome.send_blocked_ms,
+                outcome.skips,
+                wait.as_secs()
+            ),
+            Err(e) => tracing::error!(
+                "Jetstream reader task failed: {}. Reconnecting in {} seconds...",
+                e,
+                wait.as_secs()
+            ),
+        }
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -292,7 +313,7 @@ async fn save_cursor(pool: &sqlx::SqlitePool, progress: &Progress) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::local_jetstream::{post_json, LocalJetstream, Script};
+    use crate::local_jetstream::{post_json, LocalJetstream, RefusingServer, Script};
     use sqlx::sqlite::SqlitePoolOptions;
     use sqlx::SqlitePool;
 
@@ -312,6 +333,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        migrate_backoff(&pool).await.unwrap();
         if let Some(cursor) = initial_us {
             sqlx::query("INSERT INTO jetstream_cursor (id, cursor_us) VALUES (1, ?)")
                 .bind(cursor)
@@ -337,69 +359,20 @@ mod tests {
             cursor_save_interval: Duration::from_millis(20),
             metrics_interval: Duration::from_millis(50),
             backoff_min: Duration::from_millis(10),
+            backoff_max: Duration::from_secs(1),
             ..ConsumerConfig::default()
         }
     }
 
-    fn secs(n: u64) -> Duration {
-        Duration::from_secs(n)
-    }
-
+    /// 待ち時間は最短5秒・最長5分で、5分安定するごとに減り、30秒投稿が来なければ切る設定になっていること
     #[test]
-    fn test_default_backoff_min_is_five_seconds() {
-        assert_eq!(ConsumerConfig::default().backoff_min, secs(5));
-    }
+    fn test_default_reconnect_settings() {
+        let config = ConsumerConfig::default();
 
-    /// 失敗した接続のあとは、待ち時間が2倍になること
-    #[test]
-    fn test_next_backoff_doubles_when_session_failed() {
-        let min = ConsumerConfig::default().backoff_min;
-        assert_eq!(next_backoff(secs(5), false, min), secs(10));
-        assert_eq!(next_backoff(secs(10), false, min), secs(20));
-        assert_eq!(next_backoff(secs(160), false, min), secs(300));
-    }
-
-    /// 待ち時間が上限（300秒）を超えないこと
-    #[test]
-    fn test_next_backoff_capped_at_max() {
-        let min = ConsumerConfig::default().backoff_min;
-        assert_eq!(next_backoff(secs(300), false, min), secs(300));
-    }
-
-    /// 成功した接続のあとは、待ち時間が最小に戻ること
-    #[test]
-    fn test_next_backoff_resets_after_successful_session() {
-        let min = ConsumerConfig::default().backoff_min;
-        assert_eq!(next_backoff(secs(300), true, min), min);
-        assert_eq!(next_backoff(secs(5), true, min), min);
-    }
-
-    /// 短くてもたくさん処理した接続は、成功とみなすこと
-    #[test]
-    fn test_short_session_with_many_events_is_successful() {
-        assert!(was_session_successful(SESSION_MIN_SUCCESS_EVENTS, 1));
-        assert!(was_session_successful(20_000, 2));
-    }
-
-    /// 件数が少なくても長く続いた接続は、成功とみなすこと
-    #[test]
-    fn test_long_session_with_few_events_is_successful() {
-        assert!(was_session_successful(1, SESSION_MIN_SUCCESS_SECS));
-        assert!(was_session_successful(3, 3600));
-    }
-
-    /// 短くて件数も少ない接続は、失敗とみなすこと
-    #[test]
-    fn test_short_session_with_few_events_is_not_successful() {
-        assert!(!was_session_successful(1, 1));
-        assert!(!was_session_successful(SESSION_MIN_SUCCESS_EVENTS - 1, 9));
-    }
-
-    /// 1件も処理していない接続は、成功とみなさないこと
-    #[test]
-    fn test_session_without_events_is_never_successful() {
-        assert!(!was_session_successful(0, 0));
-        assert!(!was_session_successful(0, 3600));
+        assert_eq!(config.backoff_min, Duration::from_secs(5));
+        assert_eq!(config.backoff_max, Duration::from_secs(300));
+        assert_eq!(config.backoff_stable_step, Duration::from_secs(300));
+        assert_eq!(config.idle_timeout, Duration::from_secs(30));
     }
 
     /// 再接続時は、カーソルを巻き戻してから繋ぐこと
@@ -756,5 +729,107 @@ mod tests {
         let requested = server.requested_uri().expect("接続要求が記録されていない");
         let expected = format!("cursor={}", an_hour_ago_us - 1_000_000);
         assert!(requested.contains(&expected), "{requested}");
+    }
+
+    /// たくさん受け取れた直後に切られることが続いても、短い間隔で繋ぎ直し続けないこと
+    #[tokio::test]
+    async fn test_start_consumer_slows_down_when_cut_right_after_many_posts() {
+        let mut script: Vec<Script> = (0..150)
+            .map(|i| Script::Text(post_json("post", 1_700_000_000_000_000 + i)))
+            .collect();
+        script.push(Script::Drop);
+        let server = LocalJetstream::start(script).await;
+        let pool = cursor_pool(None).await;
+
+        let (apps, _received) = recording_app(None);
+        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        consumer.abort();
+
+        let connections = server.requested_uris().len();
+        assert!((3..=9).contains(&connections), "{connections}");
+    }
+
+    /// 断られたら、1回で最長の待ち時間に入り、続けて繋ぎに行かないこと
+    #[tokio::test]
+    async fn test_start_consumer_waits_longest_after_refusal() {
+        let server = RefusingServer::start(429).await;
+        let pool = cursor_pool(None).await;
+
+        let (apps, _received) = recording_app(None);
+        let consumer = tokio::spawn(start_consumer(
+            pool.clone(),
+            test_config(server.url()),
+            apps,
+        ));
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        consumer.abort();
+
+        assert_eq!(server.refused(), 1);
+        assert_eq!(load_wait(&pool).await, Some(Duration::from_secs(1)));
+    }
+
+    /// 起動し直しても、保存した待ち時間が過ぎるまで繋ぎに行かないこと
+    #[tokio::test]
+    async fn test_start_consumer_waits_stored_time_before_first_connection() {
+        let server = LocalJetstream::start(vec![Script::Sleep(Duration::from_secs(5))]).await;
+        let pool = cursor_pool(None).await;
+        save_wait(&pool, Duration::from_millis(500)).await;
+
+        let (apps, _received) = recording_app(None);
+        let consumer = tokio::spawn(start_consumer(pool, test_config(server.url()), apps));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let before = server.requested_uris().len();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = server.requested_uris().len();
+        consumer.abort();
+
+        assert_eq!((before, after), (0, 1));
+    }
+
+    /// 繋いだ直後に落ちて起動し直すことを繰り返すと、待ち時間が延びていくこと
+    #[tokio::test]
+    async fn test_start_consumer_wait_grows_across_restarts() {
+        let server = LocalJetstream::start(vec![Script::Sleep(Duration::from_secs(5))]).await;
+        let pool = cursor_pool(None).await;
+
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            let (apps, _received) = recording_app(None);
+            let consumer = tokio::spawn(start_consumer(
+                pool.clone(),
+                test_config(server.url()),
+                apps,
+            ));
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            consumer.abort();
+            waits.push(load_wait(&pool).await.unwrap().as_millis());
+        }
+
+        assert_eq!(waits, vec![10, 20, 40]);
+    }
+
+    /// 安定して受け取れているあいだに、保存した待ち時間が減っていくこと
+    #[tokio::test]
+    async fn test_start_consumer_reduces_stored_wait_while_stable() {
+        let mut script = Vec::new();
+        for i in 0..100 {
+            script.push(Script::Text(post_json("post", 1_700_000_000_000_000 + i)));
+            script.push(Script::Sleep(Duration::from_millis(20)));
+        }
+        let server = LocalJetstream::start(script).await;
+        let pool = cursor_pool(None).await;
+        save_wait(&pool, Duration::from_millis(80)).await;
+        let config = ConsumerConfig {
+            backoff_stable_step: Duration::from_millis(50),
+            ..test_config(server.url())
+        };
+
+        let (apps, _received) = recording_app(None);
+        let consumer = tokio::spawn(start_consumer(pool.clone(), config, apps));
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        consumer.abort();
+
+        assert_eq!(load_wait(&pool).await, Some(Duration::from_millis(10)));
     }
 }

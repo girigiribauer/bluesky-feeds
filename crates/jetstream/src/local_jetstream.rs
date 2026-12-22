@@ -3,6 +3,7 @@ use serde_json::json;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::handshake::server::{
@@ -88,6 +89,51 @@ impl Drop for LocalJetstream {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
+    }
+}
+
+pub struct RefusingServer {
+    port: u16,
+    refused: Arc<AtomicU64>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+impl RefusingServer {
+    pub async fn start(status: u16) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let refused = Arc::new(AtomicU64::new(0));
+
+        let counter = refused.clone();
+        let serving = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 2048];
+                let _ = stream.read(&mut request).await;
+                let response = format!("HTTP/1.1 {status} Refused\r\ncontent-length: 0\r\n\r\n");
+                let _ = stream.write_all(response.as_bytes()).await;
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        RefusingServer {
+            port,
+            refused,
+            serving,
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("ws://127.0.0.1:{}/subscribe", self.port)
+    }
+
+    pub fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for RefusingServer {
+    fn drop(&mut self) {
+        self.serving.abort();
     }
 }
 

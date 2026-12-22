@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{error::TrySendError, Sender};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::Instant as Deadline;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 #[derive(Debug, Default)]
 pub struct SkipCounters {
@@ -50,6 +51,8 @@ fn add_to(counter: &AtomicU64, delta: u64) {
 #[derive(Debug)]
 pub enum SessionEnd {
     ConnectFailed(String),
+    ConnectTimeout { secs: u64 },
+    Refused { status: u16 },
     ServerClosed { code: Option<u16>, reason: String },
     StreamEnded,
     IdleTimeout { secs: u64 },
@@ -93,6 +96,17 @@ pub fn build_subscribe_url(
     url
 }
 
+fn connect_error(error: WsError) -> SessionEnd {
+    match &error {
+        WsError::Http(response) if matches!(response.status().as_u16(), 403 | 429) => {
+            SessionEnd::Refused {
+                status: response.status().as_u16(),
+            }
+        }
+        _ => SessionEnd::ConnectFailed(error.to_string()),
+    }
+}
+
 pub async fn run_session(
     url: String,
     tx: Sender<Event>,
@@ -105,11 +119,20 @@ pub async fn run_session(
     let mut last_time_us = None;
     let mut send_blocked = Duration::ZERO;
 
-    let mut socket = match tokio_tungstenite::connect_async(&url).await {
-        Ok((socket, _)) => socket,
-        Err(e) => {
+    let mut deadline = Deadline::now() + idle_timeout;
+    let connecting = tokio::time::timeout_at(deadline, tokio_tungstenite::connect_async(&url));
+    let connected = match connecting.await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(e)) => Err(connect_error(e)),
+        Err(_) => Err(SessionEnd::ConnectTimeout {
+            secs: idle_timeout.as_secs(),
+        }),
+    };
+    let mut socket = match connected {
+        Ok(socket) => socket,
+        Err(end) => {
             return SessionOutcome {
-                end: SessionEnd::ConnectFailed(e.to_string()),
+                end,
                 sent,
                 skips,
                 first_time_us,
@@ -120,7 +143,7 @@ pub async fn run_session(
     };
 
     let end = loop {
-        let message = match tokio::time::timeout(idle_timeout, socket.next()).await {
+        let message = match tokio::time::timeout_at(deadline, socket.next()).await {
             Err(_) => {
                 break SessionEnd::IdleTimeout {
                     secs: idle_timeout.as_secs(),
@@ -178,6 +201,7 @@ pub async fn run_session(
             Err(TrySendError::Closed(_)) => break SessionEnd::ConsumerGone,
         }
 
+        deadline = Deadline::now() + idle_timeout;
         sent += 1;
         first_time_us.get_or_insert(time_us);
         last_time_us = Some(time_us);
@@ -198,7 +222,8 @@ mod tests {
     use super::*;
     use crate::event::POST_COLLECTION;
     use crate::local_jetstream::{
-        poison_account_json, poison_identity_json, post_json, LocalJetstream, Script,
+        poison_account_json, poison_identity_json, post_json, LocalJetstream, RefusingServer,
+        Script,
     };
     use tokio::sync::mpsc;
 
@@ -445,5 +470,77 @@ mod tests {
         .await;
 
         assert!(matches!(outcome.end, SessionEnd::ConnectFailed(_)));
+    }
+
+    /// 接続を受け付けたまま返事をしない相手には、待ち続けずに接続をあきらめ、その理由が残ること
+    #[tokio::test]
+    async fn test_session_gives_up_when_handshake_never_completes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/subscribe", listener.local_addr().unwrap());
+        let silent_server = tokio::spawn(async move {
+            let _connection = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let (tx, _rx) = mpsc::channel(16);
+        let counters = Arc::new(SkipCounters::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_session(url, tx, Duration::from_millis(200), counters),
+        )
+        .await
+        .expect("返事を待ち続けて固まった");
+        silent_server.abort();
+
+        assert!(
+            matches!(outcome.end, SessionEnd::ConnectTimeout { .. }),
+            "{:?}",
+            outcome.end
+        );
+        assert_eq!(outcome.sent, 0);
+    }
+
+    /// 生存確認だけが届き続けて投稿が来ないときも、待ち続けずに切ること
+    #[tokio::test]
+    async fn test_session_gives_up_when_only_pings_arrive() {
+        let mut script = Vec::new();
+        for _ in 0..100 {
+            script.push(Script::Ping);
+            script.push(Script::Sleep(Duration::from_millis(50)));
+        }
+        let server = LocalJetstream::start(script).await;
+
+        let (tx, _rx) = mpsc::channel(16);
+        let counters = Arc::new(SkipCounters::default());
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            run_session(server.url(), tx, Duration::from_millis(300), counters),
+        )
+        .await
+        .expect("生存確認だけで待ち続けた");
+
+        assert!(
+            matches!(outcome.end, SessionEnd::IdleTimeout { .. }),
+            "{:?}",
+            outcome.end
+        );
+        assert_eq!(outcome.sent, 0);
+    }
+
+    /// 禁止・アクセスしすぎと断られたときは、ただの接続失敗と区別できること
+    #[tokio::test]
+    async fn test_session_reports_refusal_separately_from_other_failures() {
+        let mut ends = Vec::new();
+        for status in [403, 429, 502] {
+            let server = RefusingServer::start(status).await;
+            let (tx, _rx) = mpsc::channel(16);
+            let counters = Arc::new(SkipCounters::default());
+            let outcome = run_session(server.url(), tx, Duration::from_secs(5), counters).await;
+            ends.push(outcome.end);
+        }
+
+        assert!(matches!(ends[0], SessionEnd::Refused { status: 403 }));
+        assert!(matches!(ends[1], SessionEnd::Refused { status: 429 }));
+        assert!(matches!(ends[2], SessionEnd::ConnectFailed(_)));
     }
 }

@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     jetstream::migrate_cursor(&consumer_db).await?;
+    jetstream::migrate_backoff(&consumer_db).await?;
     jetstream::adopt_legacy_cursor(&consumer_db, &realfakebluesky_db).await?;
 
     jetstream::start_consumer(consumer_db, jetstream::ConsumerConfig::from_env(), apps).await;
